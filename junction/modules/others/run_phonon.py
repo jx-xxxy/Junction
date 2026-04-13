@@ -3,7 +3,7 @@ import shutil
 import glob
 
 # 就是这行 HELP 变量决定了菜单里的显示内容
-HELP = "[201] 声子谱批量分发与运行 (Phonopy 扩胞处理)"
+HELP = "[302] 声子谱批量分发与运行 (Phonopy 扩胞处理)"
 
 def run(args):
     print("="*60)

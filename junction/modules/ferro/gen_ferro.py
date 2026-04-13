@@ -2,7 +2,7 @@ import os
 import shutil
 import numpy as np
 
-HELP = "[105] 铁电极化Berry Phase计算自动化 (插值与后处理)"
+HELP = "[201] 铁电极化Berry Phase计算自动化 (插值与后处理)"
 
 def read_poscar_strict(filename):
     """
@@ -20,33 +20,32 @@ def read_poscar_strict(filename):
         lattice.append([float(x) for x in lines[i].split()])
     lattice_matrix = np.array(lattice) * scale
     
-    coord_start = 0
-    is_direct = True
-    is_seldyn = False
-    
-    for i in range(5, len(lines)):
-        line = lines[i].strip().lower()
-        if line.startswith('s'):
-            is_seldyn = True
-        elif line.startswith('d'):
-            is_direct = True
-            coord_start = i + 1
-            break
-        elif line.startswith('c') or line.startswith('k'):
-            is_direct = False
-            coord_start = i + 1
-            break
-            
-    # 解析原子总数
-    counts_line_idx = coord_start - 3 if is_seldyn else coord_start - 2
+    # 严格判断 VASP 5 (第6行是元素) 还是 VASP 4 (第6行是原子数)
     try:
-        counts = [int(x) for x in lines[counts_line_idx].split()]
-        total_atoms = sum(counts)
-    except ValueError:
-        # 兼容缺少元素符号行的老版 VASP 格式
         counts = [int(x) for x in lines[5].split()]
-        total_atoms = sum(counts)
+        counts_line_idx = 5
+    except ValueError:
+        counts = [int(x) for x in lines[6].split()]
+        counts_line_idx = 6
         
+    total_atoms = sum(counts)
+    
+    # 顺延解析选择性动力学与坐标系标识
+    current_idx = counts_line_idx + 1
+    line = lines[current_idx].strip().lower()
+    
+    is_seldyn = False
+    if line.startswith('s'):
+        is_seldyn = True
+        current_idx += 1
+        line = lines[current_idx].strip().lower()
+        
+    is_direct = True
+    if line.startswith('c') or line.startswith('k'):
+        is_direct = False
+        
+    coord_start = current_idx + 1
+    
     coords = []
     flags = []
     for i in range(coord_start, coord_start + total_atoms):
@@ -88,26 +87,13 @@ def check_incar_warnings():
         print("     请务必手动注释或删除 INCAR 中的 NCORE 参数，否则任务必将报错终止！")
     print("!"*60 + "\n")
 
-def extract_vasp_cmd():
-    """提取提交脚本中的 VASP 执行命令"""
-    if not os.path.exists("sub.sh"):
-        return "mpirun vasp_std"
-        
-    with open('sub.sh', 'r', encoding='utf-8', errors='ignore') as f:
-        for line in f:
-            stripped = line.strip()
-            if not stripped.startswith('#') and any(k in stripped for k in ['vasp', 'srun', 'mpirun', 'mpiexec']):
-                if 'module' not in stripped and 'export' not in stripped and 'source' not in stripped:
-                    return stripped.split('>')[0].split('|')[0].strip()
-    return "mpirun vasp_std"
-
 def prep_polarization():
     print("\n" + "-"*40)
     print(" [阶段一] 生成极化插值结构与任务部署")
     print("-"*40)
     
     # 1. 检查基础文件
-    req_files = ['POSCAR_polar', 'POSCAR_nonpolar', 'INCAR', 'POTCAR', 'KPOINTS', 'sub.sh']
+    req_files = ['POSCAR_polar', 'POSCAR_nonpolar', 'INCAR', 'POTCAR', 'KPOINTS', 'sub.vasp']
     missing = [f for f in req_files if not os.path.exists(f)]
     if missing:
         print(f"[-] 错误：缺少必需文件 -> {', '.join(missing)}")
@@ -172,37 +158,18 @@ def prep_polarization():
                 coord_str = f"  {new_coords[j,0]:15.10f}  {new_coords[j,1]:15.10f}  {new_coords[j,2]:15.10f}"
                 flag_str = f"  {nonpolar['flags'][j]}" if nonpolar['flags'][j] else ""
                 f.write(coord_str + flag_str + "\n")
-                
-        # 复制其他运行所需文件 (保证各文件夹独立完整)
-        for f in ['INCAR', 'POTCAR', 'KPOINTS']:
-            shutil.copy(f, os.path.join(dir_name, f))
             
-    print(f"  [+] 成功生成 {num_points} 个状态目录 ({' '.join(generated_dirs)})")
-
-    # 6. 生成一键串行提交流程 (防雪崩版本)
-    with open('sub.sh', 'r', encoding='utf-8', errors='ignore') as f:
-        sub_template_lines = [line for line in f.readlines() if not any(k in line.strip() for k in ['vasp', 'srun', 'mpirun', 'mpiexec'])]
+    # 复制其他运行所需文件 (保证各文件夹独立完整)，将 sub.vasp 直接发配到各文件夹
+    for f in ['INCAR', 'POTCAR', 'KPOINTS', 'sub.vasp']:
+        shutil.copy(f, os.path.join(dir_name, f))
         
-    vasp_cmd = extract_vasp_cmd()
-    
-    with open("run_polar_all.sh", 'w', newline='\n') as f:
-        for line in sub_template_lines:
-            f.write(line)
-        f.write("\n")
-        f.write(f"DIRS=\"{' '.join(generated_dirs)}\"\n\n")
-        f.write("for dir in $DIRS; do\n")
-        f.write("    echo \"=========================================\"\n")
-        f.write("    echo \"==> Running Polarization Point: $dir\"\n")
-        f.write("    cd \"./$dir\" || { echo \"[FATAL ERROR] 无法进入 $dir 目录！\"; exit 1; }\n\n")
-        f.write(f"    {vasp_cmd} > log.pi 2>&1\n\n")
-        f.write("    cd .. || exit 1\n")
-        f.write("done\n")
-        f.write("echo \"[✅] 所有极化插值点计算完毕。\"\n")
+    print(f"  [+] 成功生成 {num_points} 个状态目录 ({' '.join(generated_dirs)})")
 
     print("\n[*] ===========================================")
     print("[*] 极化任务准备完毕！")
-    print("[*] 请手动检查 0 文件夹的输入文件无误后，执行以下命令批量串行计算：")
-    print("    sbatch run_polar_all.sh  (或 sh run_polar_all.sh)")
+    print("[*] 每个计算目录下均已为您放入了独立的 sub.vasp")
+    print("[*] 若想一次性并发提交所有任务，请直接复制并执行以下单行命令：")
+    print(f"    for d in {' '.join(generated_dirs)}; do cd $d && sbatch sub.vasp && cd ..; done")
     print("[*] 等待全部算完后，再次运行 junction 105 进入阶段二处理数据。")
     print("[*] ===========================================\n")
 

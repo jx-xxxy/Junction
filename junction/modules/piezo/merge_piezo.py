@@ -26,7 +26,7 @@ try:
 except ImportError:
     pass # Windows 默认无 readline，不报错
 
-HELP = "[103] 跨文件夹合并提取 e_ij 和 C_ij 并计算 d_ij"
+HELP = "[103] 跨文件夹合并计算 d_ij (支持单独提取 e_ij)"
 
 def extract_e_tensor(filepath):
     """从指定 OUTCAR 提取总压电应力矩阵 e_ij"""
@@ -86,21 +86,34 @@ def get_outcar_path(prompt_text):
 def run(args):
     """Junction 模块标准入口"""
     print("="*65)
-    print(" [103] 跨文件夹合并计算压电应变张量 d_ij")
+    print(" [103] 跨文件夹提取压电参数 (e_ij / d_ij)")
     print("="*65)
     
-    # 交互式获取路径
-    path_e = get_outcar_path("\n[*] 请输入计算了 e_ij (压电应力) 的文件夹或 OUTCAR 路径\n    (留空则默认当前目录 ./OUTCAR): ")
-    path_c = get_outcar_path("\n[*] 请输入计算了 C_ij (弹性常数) 的文件夹或 OUTCAR 路径\n    (留空则默认当前目录 ./OUTCAR): ")
+    # 增加灵活的提问环节
+    only_e_input = input("\n[?] 是否仅提取 e_ij (不计算 d_ij) ? (y/n, 默认 n): ").strip().lower()
+    only_e = (only_e_input == 'y')
     
-    # 提取 e_ij
+    # 提取 e_ij 总是需要的
+    path_e = get_outcar_path("\n[*] 请输入计算了 e_ij (压电应力) 的文件夹或 OUTCAR 路径\n    (留空则默认当前目录 ./OUTCAR): ")
     e_total, msg_e = extract_e_tensor(path_e)
+    
     if e_total is None:
         print(f"[-] 提取 e_ij 失败: {msg_e}")
         return
     print(f"[+] 成功从 {path_e} 提取 e_ij")
 
-    # 提取 C_ij
+    # 如果用户只想要 e_ij，打印完就可以下班了
+    if only_e:
+        print("\n" + "="*65)
+        print(" 计算结果 (仅 e_ij)")
+        print("="*65)
+        print_matrix("总压电应力矩阵 e_ij (C/m^2)", e_total, precision=4)
+        print("="*65)
+        return
+
+    # 只有当用户没有输入 y，才继续询问 C_ij 并计算 d_ij
+    path_c = get_outcar_path("\n[*] 请输入计算了 C_ij (弹性常数) 的文件夹或 OUTCAR 路径\n    (留空则默认当前目录 ./OUTCAR): ")
+    
     c_kbar, msg_c = extract_c_tensor(path_c)
     if c_kbar is None:
         print(f"[-] 提取 C_ij 失败: {msg_c}")
@@ -119,7 +132,7 @@ def run(args):
     d_ij = np.dot(e_total, s_ij) * 1000
 
     print("\n" + "="*65)
-    print(" 计算结果")
+    print(" 计算结果 (包含换算 d_ij)")
     print("="*65)
     print_matrix("总压电应力矩阵 e_ij (C/m^2)", e_total, precision=4)
     print_matrix("压电应变矩阵 d_ij (pC/N)", d_ij, precision=2)

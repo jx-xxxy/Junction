@@ -3,7 +3,6 @@
 
 import argparse
 import importlib
-import pkgutil
 import sys
 import re
 import ast
@@ -39,10 +38,17 @@ def main():
     modules_info = []
     number_to_name = {}
 
-    # 1. 动态扫描模块并提取序号 (纯文本静态扫描模式，极速响应)
+    # 1. 动态扫描模块并提取序号 (支持多级子文件夹递归遍历)
     if modules_dir.exists() and modules_dir.is_dir():
-        for _, script_name, _ in pkgutil.iter_modules([str(modules_dir)]):
-            script_path = modules_dir / f"{script_name}.py"
+        # rglob('*.py') 会扫描 modules 目录及其所有子目录下的 py 文件
+        for script_path in modules_dir.rglob('*.py'):
+            # 忽略所有文件夹自带的 __init__.py 
+            if script_path.name == '__init__.py':
+                continue
+                
+            # 生成带层级的模块名，例如将 modules/piezo/get_piezo.py 转化为 'piezo.get_piezo'
+            rel_parts = script_path.relative_to(modules_dir).with_suffix('').parts
+            script_name = ".".join(rel_parts)
             
             # 使用 AST 提取 HELP，不执行任何实际代码
             help_text = _get_help_text_statically(script_path)
@@ -62,7 +68,7 @@ def main():
     # ==========================================================
     if len(sys.argv) == 1:
         print("\n" + "="*60)
-        # 强制按 [101]、[102] 编号排序
+        # 强制按 [101]、[201] 等编号排序
         for name, help_text in sorted(modules_info, key=lambda x: x[1]):
             print(f"  {help_text}")
         print("="*60)
@@ -78,7 +84,7 @@ def main():
                 
                 if choice in number_to_name:
                     target_script_name = number_to_name[choice]
-                    # 此时用户已确认选择，才真正执行 import
+                    # 此时用户已确认选择，才真正执行 import (支持子文件夹的模块导入)
                     script_module = importlib.import_module(f"junction.modules.{target_script_name}")
                     
                     if hasattr(script_module, 'run'):
