@@ -1,50 +1,65 @@
 import numpy as np
 import os
-import re
 
 HELP = "[101] 提取 OUTCAR 压电/弹性张量并计算 d_ij"
+
+def _is_float(s):
+    try:
+        float(s)
+        return True
+    except ValueError:
+        return False
+
+def extract_block(lines, start_idx, row_labels):
+    """鲁棒的区块扫描器，无视空格数量变化"""
+    matrix = []
+    idx = start_idx
+    # 往下寻找第一条 ---------- 分割线
+    while idx < len(lines) and '---' not in lines[idx]:
+        idx += 1
+    idx += 1
+    
+    for label in row_labels:
+        # 在下一条分割线之前寻找目标行
+        while idx < len(lines) and '---' not in lines[idx]:
+            parts = lines[idx].strip().split()
+            if parts and parts[0] == label:
+                # 提取这一行的所有有效数字，取前 6 列
+                row_data = [float(x) for x in parts[1:] if _is_float(x)]
+                if len(row_data) >= 6:
+                    matrix.append(row_data[:6])
+                break
+            idx += 1
+            
+    if len(matrix) == len(row_labels):
+        return np.array(matrix)
+    return None
 
 def parse_outcar(filename="OUTCAR"):
     if not os.path.exists(filename):
         print(f"[-] 错误: {filename} 不存在！")
         return None
 
-    e_elec = None
-    e_ionic = None
-    c_ij = None
-
     with open(filename, 'r') as f:
-        content = f.read()
+        lines = f.readlines()
 
-    # 1. 提取电子压电贡献 (C/m^2)
-    elec_match = re.search(r"PIEZOELECTRIC TENSOR.*\(C/m\^2\)\s+XX\s+YY\s+ZZ\s+XY\s+YZ\s+ZX\s+-+\s+x\s+([ \d\.-]+)\s+y\s+([ \d\.-]+)\s+z\s+([ \d\.-]+)", content)
-    if elec_match:
-        e_elec = np.array([
-            [float(x) for x in elec_match.group(1).split()],
-            [float(x) for x in elec_match.group(2).split()],
-            [float(x) for x in elec_match.group(3).split()]
-        ])
+    e_elec, e_ionic, c_ij = None, None, None
 
-    # 2. 提取离子压电贡献 (C/m^2)
-    ionic_match = re.search(r"PIEZOELECTRIC TENSOR IONIC CONTR.*?\n\s+XX\s+YY\s+ZZ\s+XY\s+YZ\s+ZX\s+-+\s+x\s+([ \d\.-]+)\s+y\s+([ \d\.-]+)\s+z\s+([ \d\.-]+)", content)
-    if ionic_match:
-        e_ionic = np.array([
-            [float(x) for x in ionic_match.group(1).split()],
-            [float(x) for x in ionic_match.group(2).split()],
-            [float(x) for x in ionic_match.group(3).split()]
-        ])
-
-    # 3. 提取弹性常数 (kBar)
-    elastic_match = re.search(r"TOTAL ELASTIC MODULI \(kBar\)\s+Direction\s+XX\s+YY\s+ZZ\s+XY\s+YZ\s+ZX\s+-+\s+XX\s+([ \d\.-]+)\s+YY\s+([ \d\.-]+)\s+ZZ\s+([ \d\.-]+)\s+XY\s+([ \d\.-]+)\s+YZ\s+([ \d\.-]+)\s+ZX\s+([ \d\.-]+)", content)
-    if elastic_match:
-        c_ij = np.array([
-            [float(x) for x in elastic_match.group(1).split()],
-            [float(x) for x in elastic_match.group(2).split()],
-            [float(x) for x in elastic_match.group(3).split()],
-            [float(x) for x in elastic_match.group(4).split()],
-            [float(x) for x in elastic_match.group(5).split()],
-            [float(x) for x in elastic_match.group(6).split()]
-        ])
+    for i, line in enumerate(lines):
+        # 1. 提取电子压电贡献
+        if "PIEZOELECTRIC TENSOR" in line and "(C/m^2)" in line and "IONIC" not in line:
+            res = extract_block(lines, i, ['x', 'y', 'z'])
+            if res is not None: e_elec = res
+            
+        # 2. 提取离子压电贡献
+        elif "PIEZOELECTRIC TENSOR IONIC CONTR" in line and "(C/m^2)" in line:
+            res = extract_block(lines, i, ['x', 'y', 'z'])
+            if res is not None: e_ionic = res
+            
+        # 3. 提取弹性常数 (提取最后一次出现的 TOTAL ELASTIC MODULI)
+        elif "TOTAL ELASTIC MODULI (kBar)" in line:
+            res = extract_block(lines, i, ['XX', 'YY', 'ZZ', 'XY', 'YZ', 'ZX'])
+            if res is not None: c_ij = res
 
     # 检查数据完整性
     missing = []
@@ -59,9 +74,17 @@ def parse_outcar(filename="OUTCAR"):
     return e_elec, e_ionic, c_ij
 
 def print_matrix(name, matrix, precision=3):
-    print(f"\n[{name}] (3x6):")
+    rows, cols = matrix.shape
+    print(f"\n[{name}] ({rows}x{cols}):")
     print("      XX      YY      ZZ      XY      YZ      ZX")
-    labels = ['x', 'y', 'z']
+    # 动态适配 3x6(压电) 和 6x6(弹性) 矩阵的行标签
+    if rows == 3:
+        labels = [' x', ' y', ' z']
+    elif rows == 6:
+        labels = ['XX', 'YY', 'ZZ', 'XY', 'YZ', 'ZX']
+    else:
+        labels = [str(i) for i in range(rows)]
+        
     for i, row in enumerate(matrix):
         row_str = " ".join([f"{x:8.{precision}f}" for x in row])
         print(f"{labels[i]}  {row_str}")
@@ -90,6 +113,9 @@ def run(args):
     print(" [101] VASP 压电系数全矩阵提取工具")
     print("="*65)
     
+    # --- 新增：打印换算后的弹性常数矩阵 C_ij (GPa) ---
+    print_matrix("弹性常数矩阵 C_ij (GPa)", c_gpa, precision=2)
+    
     print_matrix("总压电应力矩阵 e_ij (C/m^2)", e_total, precision=4)
     print_matrix("压电应变矩阵 d_ij (pC/N)", d_ij, precision=2)
 
@@ -97,3 +123,6 @@ def run(args):
     print("[*] 提示: 结果基于 VASP 原始坐标系 (列: XX, YY, ZZ, XY, YZ, ZX)")
     print("[*] 如需对标文献，请根据极化轴方向手动置换坐标。")
     print("-" * 65)
+
+if __name__ == '__main__':
+    run(None)

@@ -1,6 +1,30 @@
 import numpy as np
 import os
 import re
+import glob
+
+# ==========================================
+# 尝试激活终端的 Tab 键路径自动补全功能
+# ==========================================
+try:
+    import readline
+    def path_completer(text, state):
+        """路径自动补全器"""
+        text = os.path.expanduser(text)
+        matches = glob.glob(text + '*')
+        if state < len(matches):
+            match = matches[state]
+            if os.path.isdir(match):
+                match += os.sep
+            return match
+        return None
+
+    # 设置补全的分隔符，并绑定 Tab 键
+    readline.set_completer_delims(' \t\n;')
+    readline.parse_and_bind("tab: complete")
+    readline.set_completer(path_completer)
+except ImportError:
+    pass # Windows 默认无 readline，不报错
 
 HELP = "[103] 跨文件夹合并提取 e_ij 和 C_ij 并计算 d_ij"
 
@@ -49,7 +73,10 @@ def print_matrix(name, matrix, precision=3):
         print(f"{labels[i]}  {row_str}")
 
 def get_outcar_path(prompt_text):
-    path = input(prompt_text).strip()
+    """获取路径，支持拖拽净化与默认值处理"""
+    # .strip('\'" ') 可以完美去掉 Windows 拖拽文件进终端时自动添加的引号和空格
+    path = input(prompt_text).strip().strip('\'" ')
+    
     if not path:
         return "OUTCAR"
     if os.path.isdir(path):
