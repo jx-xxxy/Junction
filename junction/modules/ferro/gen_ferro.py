@@ -159,9 +159,9 @@ def prep_polarization():
                 flag_str = f"  {nonpolar['flags'][j]}" if nonpolar['flags'][j] else ""
                 f.write(coord_str + flag_str + "\n")
             
-    # 复制其他运行所需文件 (保证各文件夹独立完整)，将 sub.vasp 直接发配到各文件夹
-    for f in ['INCAR', 'POTCAR', 'KPOINTS', 'sub.vasp']:
-        shutil.copy(f, os.path.join(dir_name, f))
+        # 复制其他运行所需文件 (保证各文件夹独立完整)，将 sub.vasp 直接发配到各文件夹
+        for f in ['INCAR', 'POTCAR', 'KPOINTS', 'sub.vasp']:
+            shutil.copy(f, os.path.join(dir_name, f))
         
     print(f"  [+] 成功生成 {num_points} 个状态目录 ({' '.join(generated_dirs)})")
 
