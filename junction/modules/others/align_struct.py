@@ -100,9 +100,9 @@ def align_and_match(ref_struct: Structure, mob_struct: Structure, axis_str: str,
             new_sites[target_ref_i] = trans_mob_struct[orig_mob_i]
             total_displacement += cost_matrix[r, c]
             
-    # 4. 生成最终对齐的结构，强制使用 ref_struct 的晶格消除小应变误差
+    # 4. 生成最终对齐的结构，保留待调结构自身的晶格以维持真实的物理形貌
     aligned_struct = Structure(
-        lattice=ref_struct.lattice,
+        lattice=trans_mob_struct.lattice,
         species=[s.specie for s in new_sites],
         coords=[s.frac_coords for s in new_sites],
         coords_are_cartesian=False,

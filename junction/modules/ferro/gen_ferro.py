@@ -1,6 +1,7 @@
 import os
 import shutil
 import numpy as np
+import re  # Phase 2 提取 OUTCAR 必备
 
 HELP = "[201] 铁电极化Berry Phase计算自动化 (插值与后处理)"
 
@@ -90,7 +91,7 @@ def check_incar_warnings():
 def prep_polarization():
     print("\n" + "-"*40)
     print(" [阶段一] 生成极化插值结构与任务部署")
-    print("-"*40)
+    print("-" * 40)
     
     # 1. 检查基础文件
     req_files = ['POSCAR_polar', 'POSCAR_nonpolar', 'INCAR', 'POTCAR', 'KPOINTS', 'sub.vasp']
@@ -170,21 +171,150 @@ def prep_polarization():
     print("[*] 每个计算目录下均已为您放入了独立的 sub.vasp")
     print("[*] 若想一次性并发提交所有任务，请直接复制并执行以下单行命令：")
     print(f"    for d in {' '.join(generated_dirs)}; do cd $d && sbatch sub.vasp && cd ..; done")
-    print("[*] 等待全部算完后，再次运行 junction 105 进入阶段二处理数据。")
+    print("[*] 等待全部算完后，再次运行 junction 201 进入阶段二处理数据。")
     print("[*] ===========================================\n")
 
 def post_polarization():
     print("\n" + "-"*40)
     print(" [阶段二] 数据提取与极化分支校正")
-    print("-"*40)
-    print(" (数据后处理逻辑插槽 - 等待你确认阶段一无误后，我们再填入核心 Berry Phase 校正代码)")
-    # TODO: 交互式询问 2D/3D
-    # TODO: 选择极化方向 (x, y, z)
-    # TODO: 读取 OUTCAR, round(ΔP/Pq) 跳跃探测算法实现
+    print("-" * 40)
+    
+    # 交互式设定计算的物理路径
+    print("\n[*] 极化演化路径类型确认:")
+    print("  [1] 顺电相 (PE) -> 铁电相 (FE)   (默认, 自发极化 Ps = ΔP)")
+    print("  [2] 极化反转 (-FE) -> 极化反转 (+FE) (自发极化 Ps = ΔP / 2)")
+    path_type = input("请选择路径类型 (1 或 2，直接回车默认 1): ").strip()
+    is_reversal = (path_type == '2')
+    
+    # 交互式设定材料维度与方向
+    dim_str = input("\n[*] 请输入材料维度 (2 或 3，直接回车默认 3): ").strip()
+    dim = 2 if dim_str == '2' else 3
+    
+    dir_str = input("[*] 请输入提取极化的方向 (x/y/z，直接回车默认 z): ").strip().lower()
+    if dir_str not in ['x', 'y', 'z']:
+        dir_str = 'z'
+    dir_idx = {'x': 0, 'y': 1, 'z': 2}[dir_str]
+    
+    # 尝试从 0/POSCAR 中获取晶格以计算极化量子和体积/面积
+    if not os.path.exists("0/POSCAR") or not os.path.exists("0/OUTCAR"):
+        print("[-] 错误: 找不到 0/POSCAR 或 0/OUTCAR。请确保在插值路径的根目录下执行。")
+        return
+        
+    struct = read_poscar_strict("0/POSCAR")
+    lat = struct['lattice']
+    
+    # 极化量子 P_q = 1.0 * 方向晶格长度
+    L_dir = np.linalg.norm(lat[dir_idx])
+    P_q = 1.0 * L_dir
+    
+    print(f"\n[+] 结构参数提取成功:")
+    print(f"    - 提取方向: {dir_str.upper()}")
+    print(f"    - 极化量子 P_q = {P_q:.4f} |e|·Å")
+    
+    # 计算换算因子
+    if dim == 3:
+        vol = np.abs(np.dot(lat[0], np.cross(lat[1], lat[2])))
+        factor = 1602.176 / vol
+        unit = "μC/cm²"
+        print(f"    - 晶胞体积 V = {vol:.4f} Å³")
+    else:
+        # 二维面积 (垂直于极化方向的叉乘截面)
+        area = np.linalg.norm(np.cross(lat[(dir_idx+1)%3], lat[(dir_idx+2)%3]))
+        factor = 16.02176 / area
+        unit = "10^-10 C/m" # 此单位等同于 100 pC/m
+        print(f"    - 平面面积 S = {area:.4f} Å²")
+
+    print("\n[*] 正在解析各 OUTCAR 并进行分支跳跃校正...")
+    
+    P_ion_list = []
+    P_elc_list = []
+    P_raw_list = []
+    folders = []
+    
+    # 自动遍历 0, 1, 2...
+    i = 0
+    while os.path.exists(f"{i}/OUTCAR"):
+        with open(f"{i}/OUTCAR", "r", encoding="utf-8", errors="ignore") as f:
+            content = f.read()
+            
+        # 修正正则表达式：去除捕获组内部的空格，增加对科学计数法的支持
+        elc_matches = re.findall(r"p\[elc\]=\(\s*([\d\.E\+-]+)\s+([\d\.E\+-]+)\s+([\d\.E\+-]+)\s*\)\s*\|e\|\s*Angst", content)
+        ion_matches = re.findall(r"p\[ion\]=\(\s*([\d\.E\+-]+)\s+([\d\.E\+-]+)\s+([\d\.E\+-]+)\s*\)\s*\|e\|\s*Angst", content)
+        
+        if not elc_matches or not ion_matches:
+            print(f"[-] 错误: 在 {i}/OUTCAR 中未找到极化偶极矩 (Berry phase 可能未收敛或无参数)！")
+            return
+            
+        # 取最后一次输出的电子和离子偶极矩 (findall 返回的是元组列表)
+        elc_dipole = [float(x) for x in elc_matches[-1]]
+        ion_dipole = [float(x) for x in ion_matches[-1]]
+        
+        # 提取具体方向并相加
+        P_elc = elc_dipole[dir_idx]
+        P_ion = ion_dipole[dir_idx]
+        P_raw = P_elc + P_ion
+        
+        P_elc_list.append(P_elc)
+        P_ion_list.append(P_ion)
+        P_raw_list.append(P_raw)
+        folders.append(i)
+        i += 1
+        
+    if not P_raw_list:
+        print("[-] 未提取到任何有效数据，退出。")
+        return
+        
+    # --- 核心：跳跃校正 (Branch Tracking) 仅对总偶极矩进行 ---
+    P_corrected = [P_raw_list[0]]
+    current_shift = 0
+    
+    print("-" * 50)
+    for i in range(1, len(P_raw_list)):
+        # 相比上一步修正后值的偏差
+        delta = (P_raw_list[i] + current_shift * P_q) - P_corrected[i-1]
+        step_shift = 0
+        
+        while delta > P_q / 2.0:
+            delta -= P_q
+            step_shift -= 1
+            current_shift -= 1
+        while delta < -P_q / 2.0:
+            delta += P_q
+            step_shift += 1
+            current_shift += 1
+            
+        P_corrected.append(P_raw_list[i] + current_shift * P_q)
+        
+        # 如果发生校正，主动告知用户
+        if step_shift != 0:
+            print(f"  ⚠️ [跳跃校正] 状态 {i-1} -> {i}: 修正了 {step_shift} 个极化量子")
+            
+    print("  [✓] 路径扫描完成，曲线已平滑！")
+    print("-" * 50)
+    
+    # 换算至物理单位
+    P_final = [P * factor for P in P_corrected]
+    
+    # 打印最终详细报告
+    print(f"\n[+] 最终极化演化结果 (单位: 原始偶极为 |e|·Å, 最终极化为 {unit})")
+    print(f"  {'状态(Image)':<11} | {'离子项 P_ion':<15} | {'电子项 P_elc':<15} | {'总偶极(原始)':<15} | {'最终极化 P':<15}")
+    print("-" * 82)
+    for i in range(len(folders)):
+        print(f"  {folders[i]:<11} | {P_ion_list[i]:<15.5f} | {P_elc_list[i]:<15.5f} | {P_raw_list[i]:<15.5f} | {P_final[i]:<15.4f}")
+    print("-" * 82)
+    
+    # 计算极化差并判定自发极化大小
+    delta_P = P_final[-1] - P_final[0]
+    print(f"\n[*] 极化总变化量 ΔP = {delta_P:.4f} {unit}")
+    
+    if is_reversal:
+        print(f"[*] 翻转路径: 等效自发极化矢量分量 Ps = ΔP / 2 = {delta_P/2.0:.4f} {unit}")
+    else:
+        print(f"[*] 顺电->铁电: 自发极化矢量分量 Ps = ΔP = {delta_P:.4f} {unit}")
 
 def run(args):
     print("="*60)
-    print(" [105] 铁电极化 (Berry Phase) 自动化计算模块")
+    print(" [201] 铁电极化 (Berry Phase) 自动化计算模块")
     print("="*60)
     
     print("  [1] 阶段一: 准备极化插值结构与提交任务 (Prep)")
