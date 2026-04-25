@@ -22,7 +22,7 @@ try:
 except ImportError:
     pass
 
-HELP = "[304] 高通量批量工作 (bash领头羊版本)"
+HELP = "[304] 高通量批量工作 (bash领头版本)"
 
 def run(args):
     # 使用标准 ANSI 转义码替代 rich 库进行颜色渲染
