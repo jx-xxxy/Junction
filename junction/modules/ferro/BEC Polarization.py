@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 
 # ==========================================================
-HELP = "[205] 波恩有效电荷极化计算 (BEC)"
+HELP = "[203] 波恩有效电荷极化计算 (BEC)"
 # ==========================================================
 
 import os
@@ -173,6 +173,11 @@ def calculate_bec_polarization():
         print(f"\n[错误] 请检查文件是否存在: {ref_file}, {dist_file}, {born_file}")
         return
 
+    print("\n=> 请选择极化计算维度:")
+    print("  [1] 3D 体极化 (单位: μC/cm²)")
+    print("  [2] 2D 面内极化 (单位: 10⁻¹⁰ C/m)")
+    dim_choice = input("请输入序号 [1/2, 默认 1]: ").strip() or "1"
+
     print(f"\n=> 解析结构文件...")
     lat_ref, spec_ref, count_ref, coord_ref = read_vasp_structure(ref_file)
     lat_dist, spec_dist, count_dist, coord_dist = read_vasp_structure(dist_file)
@@ -190,11 +195,23 @@ def calculate_bec_polarization():
         print(f"[错误] 张量数量 ({len(tensors)}) 与原子数量 ({total_atoms_ref}) 不匹配！请检查文本文件。")
         return
 
-    vol_dist = np.abs(np.linalg.det(lat_dist))
-    print(f"=> 畸变相晶胞体积: {vol_dist:.4f} Å³")
+    # 根据选择确定分母和单位换算常数
+    if dim_choice == '2':
+        # 2D面内极化: 计算面积 (基于晶格基矢 a 和 b 叉乘)
+        area_dist = np.linalg.norm(np.cross(lat_dist[0], lat_dist[1]))
+        divisor = area_dist
+        conv_factor = 16.02176634
+        unit_str = "10⁻¹⁰ C/m"
+        print(f"=> 畸变相晶胞面积: {divisor:.4f} Å²")
+    else:
+        # 3D体极化: 计算体积
+        vol_dist = np.abs(np.linalg.det(lat_dist))
+        divisor = vol_dist
+        conv_factor = 1602.176634
+        unit_str = "μC/cm²"
+        print(f"=> 畸变相晶胞体积: {divisor:.4f} Å³")
 
     # 极化计算主逻辑
-    CONV_FACTOR = 1602.176634
     total_dipole_cart = np.zeros(3)
 
     for i in range(total_atoms_ref):
@@ -208,31 +225,36 @@ def calculate_bec_polarization():
         # 2. 映射为笛卡尔位移向量 (以参考晶格基矢为基准)
         dr_cart = np.dot(ds, lat_ref)
         
-        # 3. 张量点乘 (3x3 矩阵 点乘 3x1 向量) -> 取代错误的逐元素相乘
+        # 3. 张量点乘 (3x3 矩阵 点乘 3x1 向量)
         Z_tensor = tensors[i]
         p_atom = np.dot(Z_tensor, dr_cart) 
         
         # 4. 累加各个原子的偶极矩贡献
         total_dipole_cart += p_atom
 
-    polarization = (total_dipole_cart / vol_dist) * CONV_FACTOR
+    polarization = (total_dipole_cart / divisor) * conv_factor
 
-    print("\n" + "=" * 70)
-    print(" 计算完成 (波恩有效电荷 BEC 极化强度)")
-    print("=" * 70)
-    print(f"体系总极化差 ΔP (μC/cm²):")
-    print(f"  ΔPx = {polarization[0]:12.6f}")
-    print(f"  ΔPy = {polarization[1]:12.6f}")
-    print(f"  ΔPz = {polarization[2]:12.6f}")
-    print("=" * 70)
+    # 准备输出和写入文件的统一文本
+    result_text = (
+        f"======================================================================\n"
+        f" 计算完成 (波恩有效电荷 BEC 极化强度)\n"
+        f"======================================================================\n"
+        f"体系总极化差 ΔP ({unit_str}):\n"
+        f"  ΔPx = {polarization[0]:12.6f}\n"
+        f"  ΔPy = {polarization[1]:12.6f}\n"
+        f"  ΔPz = {polarization[2]:12.6f}\n"
+        f"======================================================================\n"
+    )
+
+    print("\n" + result_text.strip())
     
-    output_filename = 'polarization_bec_205.txt'
+    # 结果完整写入文件，方便二次查看
+    output_filename = 'polarization_bec_203.txt'
     with open(output_filename, 'w') as f:
-        f.write("Born Effective Charge (BEC) Polarization - Junction 205\n")
+        f.write("Born Effective Charge (BEC) Polarization - Junction 203\n")
         f.write("----------------------------------------------------\n")
-        f.write(f"Px (uC/cm2) = {polarization[0]:.6f}\n")
-        f.write(f"Py (uC/cm2) = {polarization[1]:.6f}\n")
-        f.write(f"Pz (uC/cm2) = {polarization[2]:.6f}\n")
+        f.write(result_text)
+        
     print(f"=> 结果已保存至 {output_filename}")
 
 def run(args):
@@ -240,7 +262,7 @@ def run(args):
     setup_readline_completion()
     
     print("="*70)
-    print(" Junction 205: 波恩有效电荷极化计算 (BEC) 工具箱")
+    print(" Junction 203: 波恩有效电荷极化计算 (BEC) 工具箱")
     print("="*70)
     print("  [1] 提取模式: 从 OUTCAR 提取张量并保存为文本 (供测试/修改)")
     print("  [2] 计算模式: 读取结构和张量文本计算极化强度")

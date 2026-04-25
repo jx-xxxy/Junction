@@ -211,15 +211,15 @@ def post_polarization():
     print(f"    - 提取方向: {dir_str.upper()}")
     print(f"    - 极化量子 P_q = {P_q:.4f} |e|·Å")
     
-    # 计算换算因子
+    # 计算换算因子 (核心修复：二维面积计算)
     if dim == 3:
         vol = np.abs(np.dot(lat[0], np.cross(lat[1], lat[2])))
         factor = 1602.176 / vol
         unit = "μC/cm²"
         print(f"    - 晶胞体积 V = {vol:.4f} Å³")
     else:
-        # 二维面积 (垂直于极化方向的叉乘截面)
-        area = np.linalg.norm(np.cross(lat[(dir_idx+1)%3], lat[(dir_idx+2)%3]))
+        # 二维材料：严格取面内基矢构成的面积（假定面内位于 XY 平面，对应 lat[0] 和 lat[1]）
+        area = np.linalg.norm(np.cross(lat[0], lat[1]))
         factor = 16.02176 / area
         unit = "10^-10 C/m" # 此单位等同于 100 pC/m
         print(f"    - 平面面积 S = {area:.4f} Å²")
@@ -237,19 +237,18 @@ def post_polarization():
         with open(f"{i}/OUTCAR", "r", encoding="utf-8", errors="ignore") as f:
             content = f.read()
             
-        # 修正正则表达式：去除捕获组内部的空格，增加对科学计数法的支持
-        elc_matches = re.findall(r"p\[elc\]=\(\s*([\d\.E\+-]+)\s+([\d\.E\+-]+)\s+([\d\.E\+-]+)\s*\)\s*\|e\|\s*Angst", content)
-        ion_matches = re.findall(r"p\[ion\]=\(\s*([\d\.E\+-]+)\s+([\d\.E\+-]+)\s+([\d\.E\+-]+)\s*\)\s*\|e\|\s*Angst", content)
+        # 兼容 VASP 文本中的 'electrons Angst' 与 '|e| Angst'
+        elc_matches = re.findall(r"p\[elc\]=\(\s*([\d\.E\+-]+)\s+([\d\.E\+-]+)\s+([\d\.E\+-]+)\s*\)\s*(?:electrons|\|e\|)\s*Angst", content, re.IGNORECASE)
+        ion_matches = re.findall(r"p\[ion\]=\(\s*([\d\.E\+-]+)\s+([\d\.E\+-]+)\s+([\d\.E\+-]+)\s*\)\s*(?:electrons|\|e\|)\s*Angst", content, re.IGNORECASE)
         
         if not elc_matches or not ion_matches:
             print(f"[-] 错误: 在 {i}/OUTCAR 中未找到极化偶极矩 (Berry phase 可能未收敛或无参数)！")
             return
             
-        # 取最后一次输出的电子和离子偶极矩 (findall 返回的是元组列表)
+        # 取最后一次输出的电子和离子偶极矩
         elc_dipole = [float(x) for x in elc_matches[-1]]
         ion_dipole = [float(x) for x in ion_matches[-1]]
         
-        # 提取具体方向并相加
         P_elc = elc_dipole[dir_idx]
         P_ion = ion_dipole[dir_idx]
         P_raw = P_elc + P_ion
@@ -264,7 +263,7 @@ def post_polarization():
         print("[-] 未提取到任何有效数据，退出。")
         return
         
-    # --- 核心：跳跃校正 (Branch Tracking) 仅对总偶极矩进行 ---
+    # --- 核心：跳跃校正 (Branch Tracking) ---
     P_corrected = [P_raw_list[0]]
     current_shift = 0
     
@@ -294,25 +293,33 @@ def post_polarization():
     
     # 换算至物理单位
     P_final = [P * factor for P in P_corrected]
+    P_ion_final = [P * factor for P in P_ion_list]
     
-    # 打印最终详细报告
-    print(f"\n[+] 最终极化演化结果 (单位: 原始偶极为 |e|·Å, 最终极化为 {unit})")
-    print(f"  {'状态(Image)':<11} | {'离子项 P_ion':<15} | {'电子项 P_elc':<15} | {'总偶极(原始)':<15} | {'最终极化 P':<15}")
-    print("-" * 82)
+    # 打印最终详细报告 (按要求：总极化修正后，电子项直接由 总极化 - 离子极化 得到)
+    print(f"\n[+] 最终极化演化结果 (换算后单位: {unit})")
+    print(f"  {'状态(Image)':<11} | {'离子极化 P_ion':<16} | {'电子极化 P_elc':<16} | {'总极化 P_total':<16}")
+    print("-" * 75)
     for i in range(len(folders)):
-        print(f"  {folders[i]:<11} | {P_ion_list[i]:<15.5f} | {P_elc_list[i]:<15.5f} | {P_raw_list[i]:<15.5f} | {P_final[i]:<15.4f}")
-    print("-" * 82)
+        P_elc_final = P_final[i] - P_ion_final[i]
+        print(f"  {folders[i]:<11} | {P_ion_final[i]:<16.4f} | {P_elc_final:<16.4f} | {P_final[i]:<16.4f}")
+    print("-" * 75)
     
     # 计算极化差并判定自发极化大小
     delta_P = P_final[-1] - P_final[0]
-    print(f"\n[*] 极化总变化量 ΔP = {delta_P:.4f} {unit}")
+    delta_P_ion = P_ion_final[-1] - P_ion_final[0]
+    delta_P_elc = delta_P - delta_P_ion
+    
+    print(f"\n[*] 极化分量贡献解析:")
+    print(f"    - 离子位移贡献 ΔP_ion = {delta_P_ion:.4f} {unit}")
+    print(f"    - 电子云变形贡献 ΔP_elc = {delta_P_elc:.4f} {unit}")
+    print(f"    - 极化总变化量 ΔP = {delta_P:.4f} {unit}")
     
     if is_reversal:
-        print(f"[*] 翻转路径: 等效自发极化矢量分量 Ps = ΔP / 2 = {delta_P/2.0:.4f} {unit}")
+        print(f"\n[*] 翻转路径: 等效自发极化矢量分量 Ps = ΔP / 2 = {delta_P/2.0:.4f} {unit}")
     else:
-        print(f"[*] 顺电->铁电: 自发极化矢量分量 Ps = ΔP = {delta_P:.4f} {unit}")
+        print(f"\n[*] 顺电->铁电: 自发极化矢量分量 Ps = ΔP = {delta_P:.4f} {unit}")
 
-def run(args):
+def run(args=None):
     print("="*60)
     print(" [201] 铁电极化 (Berry Phase) 自动化计算模块")
     print("="*60)
@@ -331,3 +338,6 @@ def run(args):
         print("退出。")
     else:
         print("[-] 无效选择。")
+
+if __name__ == "__main__":
+    run()

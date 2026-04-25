@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 
 # ==========================================================
-HELP = "[204] 点电荷模型极化计算 (PCM) - 兼容缺陷补偿与动态输入"
+HELP = "[202] 点电荷模型极化计算 (PCM) - 兼容缺陷补偿与动态输入"
 # ==========================================================
 
 import os
@@ -89,7 +89,7 @@ def run(args):
     Junction CLI 统一入口函数
     """
     print("="*70)
-    print(" Junction 204: 相对位移极化计算 (点电荷模型 PCM) - 兼容缺陷补偿")
+    print(" Junction 202: 相对位移极化计算 (点电荷模型 PCM) - 兼容缺陷与2D/3D")
     print("="*70)
 
     # 激活 Tab 键文件路径补全
@@ -109,9 +109,26 @@ def run(args):
     lat_ref, spec_ref, count_ref, coord_ref = read_vasp_structure(ref_file)
     lat_dist, spec_dist, count_dist, coord_dist = read_vasp_structure(dist_file)
     
-    # 体积基于畸变相计算
-    vol = np.abs(np.linalg.det(lat_dist))
-    print(f"=> 畸变相晶胞体积: {vol:.4f} Å³\n")
+    # --- 修复 1：清洗元素名称，去掉 _d/xxx 等伪势尾巴，防止误判为空位 ---
+    spec_ref = [s.split('_')[0].split('/')[0] for s in spec_ref]
+    spec_dist = [s.split('_')[0].split('/')[0] for s in spec_dist]
+    
+    # --- 修复 2：加入 2D/3D 极化维度选择 ---
+    print("\n=> 请选择极化计算维度:")
+    print("  [1] 3D 体极化 (单位: μC/cm²)")
+    print("  [2] 2D 面内极化 (单位: 10⁻¹⁰ C/m)")
+    dim_choice = input("请输入序号 [1/2, 默认 1]: ").strip() or "1"
+
+    if dim_choice == '2':
+        divisor = np.linalg.norm(np.cross(lat_dist[0], lat_dist[1]))
+        CONV_FACTOR = 16.02176634
+        unit_str = "10⁻¹⁰ C/m"
+        print(f"=> 畸变相晶胞基平面面积: {divisor:.4f} Å²\n")
+    else:
+        divisor = np.abs(np.linalg.det(lat_dist))
+        CONV_FACTOR = 1602.176634
+        unit_str = "μC/cm²"
+        print(f"=> 畸变相晶胞体积: {divisor:.4f} Å³\n")
 
     # 存储所有原子的计算信息: (元素名, 电荷量Z, 分数坐标位移ds)
     full_atom_list = [] 
@@ -123,6 +140,7 @@ def run(args):
     print(" 步骤 1: 匹配原子体系与电荷分配")
     print("-" * 70)
     
+    # 这里的匹配逻辑完全保留你的原始代码
     for i, element in enumerate(spec_ref):
         n_ref = count_ref[i]
         # 处理 CONTCAR 中缺少某种元素的情况
@@ -210,10 +228,6 @@ def run(args):
     print(" 步骤 2: 计算偶极矩与宏观极化")
     print("-" * 70)
 
-    # P = (1/V) * sum(Z_i * e * dr_i)
-    # 单位转换: e/Å^2 到 μC/cm^2，转换系数约为 1602.1766
-    CONV_FACTOR = 1602.176634
-    
     total_dipole_cart = np.zeros(3)
     
     for atom_data in full_atom_list:
@@ -222,28 +236,28 @@ def run(args):
         dr_cart = np.dot(ds, lat_dist)
         total_dipole_cart += q * dr_cart
 
-    # 计算极化强度
-    polarization = (total_dipole_cart / vol) * CONV_FACTOR
+    # 计算极化强度 (使用选择好的 divisor 和 CONV_FACTOR)
+    polarization = (total_dipole_cart / divisor) * CONV_FACTOR
 
     print(f"晶胞总偶极矩 (e·Å):")
     print(f"  μ_x = {total_dipole_cart[0]:12.6f}")
     print(f"  μ_y = {total_dipole_cart[1]:12.6f}")
     print(f"  μ_z = {total_dipole_cart[2]:12.6f}")
     
-    print(f"\n宏观极化强度 P (μC/cm²):")
+    print(f"\n宏观极化强度 P ({unit_str}):")
     print(f"  Px = {polarization[0]:12.6f}")
     print(f"  Py = {polarization[1]:12.6f}")
     print(f"  Pz = {polarization[2]:12.6f}")
     print("="*70)
     
-    # 结果写入文件
-    output_filename = 'polarization_pcm_204.txt'
+    # 修复结尾输出名字笔误，统一使用 202
+    output_filename = 'polarization_pcm_202.txt'
     with open(output_filename, 'w') as f:
-        f.write("Point Charge Model (PCM) Polarization - Junction 204\n")
+        f.write("Point Charge Model (PCM) Polarization - Junction 202\n")
         f.write("----------------------------------------------------\n")
-        f.write(f"Px (uC/cm2) = {polarization[0]:.6f}\n")
-        f.write(f"Py (uC/cm2) = {polarization[1]:.6f}\n")
-        f.write(f"Pz (uC/cm2) = {polarization[2]:.6f}\n")
+        f.write(f"Px ({unit_str}) = {polarization[0]:.6f}\n")
+        f.write(f"Py ({unit_str}) = {polarization[1]:.6f}\n")
+        f.write(f"Pz ({unit_str}) = {polarization[2]:.6f}\n")
         
     print(f"=> 计算完成。结果已保存至 {output_filename}")
 
